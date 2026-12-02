@@ -57,6 +57,12 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define Mode_Pin GPIO_PIN_0
+#define Mode_GPIO_Port GPIOB
+#define Mode_EXTI_IRQn EXTI0_IRQn
+#define Zoom_Pin GPIO_PIN_1
+#define Zoom_GPIO_Port GPIOB
+#define Zoom_EXTI_IRQn EXTI1_IRQn
 
 /* USER CODE BEGIN Private defines */
 

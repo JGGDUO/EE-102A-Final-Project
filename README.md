@@ -1,16 +1,30 @@
-# EE-102A-Final-Project
-Embedded System for Image Processing
+# EE-102A Final Project
+Embedded system for image processing.
 
-`functions.py` - contains all the math functions (add edge detection here)\
-`test_bench_h.py` - contains an early version of the display code and pyserial for reading port inputs\
-`\Hardware2.0\EE_102A_Final\Core\Src\main.c` - contains the HAL code the STM32 to read in on three 3 analog channels, and 2 buttons.
+## Repository Layout
+- `functions.py`: core math functions (edge detection to be added here)
+- `<alt_fft_file>.py`: alternate implementation using a different FFT library; to be benchmarked on the Pi for reliability
+- `test_bench_h.py`: early display code and pyserial port-reading
+- `Hardware2.0/EE_102A_Final/Core/Src/main.c`: STM32 HAL code reading 3 analog channels
 
-The current planned structure is to add two additional GPIO interrupt inputs for two buttons (one on joystick and one to change mode)\
-This combined with the three chanel ADC input will be enough to implement all the controls that we need.
+## Planned Control Structure
+Two GPIO interrupt inputs will be added for buttons (joystick press and mode change).
+Together with the 3-channel ADC input, this covers all required controls.
 
-Some documentation that I (Gemini) made:\
-https://docs.google.com/document/d/1_8HKitDf5WwtrLdQgE7cQMOT8tZZBE0NqPn9FXld3jM/edit?tab=t.0
+## Hardware Pinout (STM32)
+| Pin | Function              | Type        |
+|-----|-----------------------|-------------|
+| PB0 | Joystick button       | GPIO input  |
+| PB1 | Mode button           | GPIO input  |
+| PC0 | Potentiometer         | ADC         |
+| PC1 | Joystick X-axis       | ADC         |
+| PC2 | Joystick Y-axis       | ADC         |
 
-Current Concerns and Notes:
-- Raspberry Pi Optimization, all of the tests have been done on my hardware.
-- There also exist another file in functions that uses a different fft library, will be tested on the PI and we can measure reliability.
+## Documentation
+[Design notes (Google Doc)](https://docs.google.com/document/d/1_8HKitDf5WwtrLdQgE7cQMOT8tZZBE0NqPn9FXld3jM/edit?tab=t.0)
+
+## Open Issues
+- Raspberry Pi performance is untested; all testing so far has been on a development machine.
+- Compare FFT library reliability and speed on the Pi.
+- test_bench_h.py still needs some refinement
+- Implement more math based functions

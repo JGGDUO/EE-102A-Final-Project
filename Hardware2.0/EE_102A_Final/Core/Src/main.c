@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "stm32l4xx_hal.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -44,10 +45,15 @@
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
 
+SMBUS_HandleTypeDef hsmbus2;
+
 UART_HandleTypeDef hlpuart1;
 
 /* USER CODE BEGIN PV */
 volatile uint16_t ADC_buf[3];   // IN1: pot, IN2: joystick X, IN3: joystick Y (filled by DMA)
+volatile uint8_t zoom_button = 0;
+volatile uint8_t mode_button = 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -56,6 +62,7 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_LPUART1_UART_Init(void);
+static void MX_I2C2_SMBUS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -97,8 +104,17 @@ int main(void)
   MX_DMA_Init();
   MX_ADC1_Init();
   MX_LPUART1_UART_Init();
+  MX_I2C2_SMBUS_Init();
   /* USER CODE BEGIN 2 */
-  char UART_buf[48];
+  /* Packet layout: 6 x 16-bit words = 12 bytes, each sent low byte first
+      [0] 0xAA55 sync word (ADC values never exceed 0x0FFF, so this can't be mistaken for data)
+      [1] Zoom  (1 = pressed since last packet, else 0)
+      [2] Mode  (1 = pressed since last packet, else 0)
+      [3] pot   (0-4095)
+      [4] X     (0-4095)
+      [5] Y     (0-4095)
+  */
+  uint16_t UART_buf[6];
 
   /* Channels:
       IN1 (PC0): Potentiometer
@@ -122,21 +138,26 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // Snapshot the DMA buffer once so each print uses a stable value
-    uint16_t pot = ADC_buf[0];
-    uint16_t x = ADC_buf[1];
-    uint16_t y = ADC_buf[2];
+    UART_buf[0] = 0xAA55;
 
-    int len = snprintf(UART_buf, sizeof(UART_buf), "%u\r\n", pot);
-    HAL_UART_Transmit(&hlpuart1, (uint8_t*)UART_buf, len, 100);
+    // Read and clear the button flags with interrupts off,
+    // so a press landing in between isn't lost
+    __disable_irq();
+    UART_buf[1] = zoom_button ? 1 : 0;
+    UART_buf[2] = mode_button ? 1 : 0;
+    zoom_button = 0;
+    mode_button = 0;
+    __enable_irq();
 
-    // len = snprintf(UART_buf, sizeof(UART_buf), "Channel 2, X-Axis: %u\r\n", x);
-    // HAL_UART_Transmit(&hlpuart1, (uint8_t*)UART_buf, len, 100);
+    // Snapshot the DMA buffer so the packet uses stable values
+    UART_buf[3] = ADC_buf[0];   // pot
+    UART_buf[4] = ADC_buf[1];   // X
+    UART_buf[5] = ADC_buf[2];   // Y
 
-    // len = snprintf(UART_buf, sizeof(UART_buf), "Channel 3, Y-Axis: %u\r\n", y);
-    // HAL_UART_Transmit(&hlpuart1, (uint8_t*)UART_buf, len, 100);
-
-    HAL_Delay(200);
+    // Send all 12 bytes in one transmit, then reset the buffer
+    HAL_UART_Transmit(&hlpuart1, (uint8_t*)UART_buf, sizeof(UART_buf), 100);
+    memset(UART_buf, 0, sizeof(UART_buf));
+    HAL_Delay(50);
   }
   /* USER CODE END 3 */
 }
@@ -262,6 +283,51 @@ static void MX_ADC1_Init(void)
 }
 
 /**
+  * @brief I2C2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C2_SMBUS_Init(void)
+{
+
+  /* USER CODE BEGIN I2C2_Init 0 */
+
+  /* USER CODE END I2C2_Init 0 */
+
+  /* USER CODE BEGIN I2C2_Init 1 */
+
+  /* USER CODE END I2C2_Init 1 */
+  hsmbus2.Instance = I2C2;
+  hsmbus2.Init.Timing = 0x00000E14;
+  hsmbus2.Init.AnalogFilter = SMBUS_ANALOGFILTER_ENABLE;
+  hsmbus2.Init.OwnAddress1 = 2;
+  hsmbus2.Init.AddressingMode = SMBUS_ADDRESSINGMODE_7BIT;
+  hsmbus2.Init.DualAddressMode = SMBUS_DUALADDRESS_DISABLE;
+  hsmbus2.Init.OwnAddress2 = 0;
+  hsmbus2.Init.OwnAddress2Masks = SMBUS_OA2_NOMASK;
+  hsmbus2.Init.GeneralCallMode = SMBUS_GENERALCALL_DISABLE;
+  hsmbus2.Init.NoStretchMode = SMBUS_NOSTRETCH_DISABLE;
+  hsmbus2.Init.PacketErrorCheckMode = SMBUS_PEC_DISABLE;
+  hsmbus2.Init.PeripheralMode = SMBUS_PERIPHERAL_MODE_SMBUS_SLAVE;
+  hsmbus2.Init.SMBusTimeout = 0x00008030;
+  if (HAL_SMBUS_Init(&hsmbus2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** configuration Alert Mode
+  */
+  if (HAL_SMBUS_EnableAlert_IT(&hsmbus2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C2_Init 2 */
+
+  /* USER CODE END I2C2_Init 2 */
+
+}
+
+/**
   * @brief LPUART1 Initialization Function
   * @param None
   * @retval None
@@ -357,14 +423,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF13_SAI1;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : PF0 PF1 PF2 */
-  GPIO_InitStruct.Pin = GPIO_PIN_0|GPIO_PIN_1|GPIO_PIN_2;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_OD;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-  GPIO_InitStruct.Alternate = GPIO_AF4_I2C2;
-  HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
-
   /*Configure GPIO pin : PF7 */
   GPIO_InitStruct.Pin = GPIO_PIN_7;
   GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
@@ -389,12 +447,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF5_SPI1;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PB0 */
-  GPIO_InitStruct.Pin = GPIO_PIN_0;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF2_TIM3;
+  /*Configure GPIO pins : Mode_Pin Zoom_Pin */
+  GPIO_InitStruct.Pin = Mode_Pin|Zoom_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /*Configure GPIO pins : PB2 PB6 */
@@ -549,12 +605,28 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF2_TIM4;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI0_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI0_IRQn);
+
+  HAL_NVIC_SetPriority(EXTI1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI1_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  if (GPIO_Pin == Zoom_Pin) {
+    zoom_button = 1;
+  }
+  if (GPIO_Pin == Mode_Pin) {
+    mode_button = 1;
+  }
+}
 
 /* USER CODE END 4 */
 

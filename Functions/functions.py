@@ -50,7 +50,7 @@ def sharpness_kernel(sigma, intensity):
 # ============================================================
 def biliniar_kernel(func_d, scalar):
     """Returns a 2-D bilinear kernel for interpolation centered at index (rows // 2, cols // 2)."""
-    x_d, y_d, _ = func_d.shape
+    x_d, y_d = func_d.shape[:2]  # Works for 2-D grids and color images (channel axis ignored)
 
     def rect_1d(n, scalar, right_closed=False):
         """1-D rect exactly scalar samples wide, centered at index n // 2, then shifted so the center is at index 0."""

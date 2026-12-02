@@ -1,8 +1,14 @@
-""" Current Controls:
+""" Hardware Controls (8-byte packets from the STM32):
+    Pot          sets the Level slider
+    Zoom button  steps the Zoom slider up by 1 (wraps back to 1)
+    Mode button  cycles Blur -> Sharpen -> Interpolate
+    Joystick     moves the zoom center (shown on the X / Y sliders)
+
+    Keyboard / mouse still work as a fallback:
     b / s / i   switch mode: Blur, Sharpen, Interpolate
     Left-click  on the left image sets the zoom center
-    *These will be repalced by hardware
 """
+import struct
 import cv2
 import numpy as np
 from Functions import functions
@@ -10,6 +16,19 @@ import serial
 
 PORT = "COM4"      # change to your port
 BAUD = 115200      # must match the STM32 setting
+
+# Packet from the STM32: six 16-bit words, low byte first (12 bytes)
+#   [sync 0xAA55][zoom][mode][pot][x][y]
+SYNC = 0xAA55
+SYNC_BYTES = SYNC.to_bytes(2, "little")   # b"\x55\xAA", the order it arrives in
+PKT_FMT = "<6H"
+PKT_LEN = 12
+ADC_MAX = 4095
+
+# Joystick tuning
+JOY_CENTER = 2048      # ADC reading at rest
+JOY_DEADZONE = 300     # ignore small wobble around the center
+JOY_SPEED = 0.02       # fraction of the image the center moves per frame at full tilt
 
     
 IMAGE_PATH = r"C:\Stanford Files\EE-102A-Final-Project\Test_Media\test_picture2.jpg"
@@ -71,9 +90,12 @@ def draw():
     zoom = cv2.getTrackbarPos("Zoom", WIN)
     mode = state["mode"]
     # The zoom center only matters for Interpolate, so clicking doesn't re-blur
-    settings = (mode, lvl) if mode != "Interpolate" else (mode, zoom, state["x"], state["y"])
+    if mode != "Interpolate" :
+        settings = (mode, lvl)
+    else:
+        settings = (mode, zoom, state["x"], state["y"])
+
     if cache["settings"] != settings:
-        cv2.setWindowTitle(WIN, f"{WIN} - computing...")
         cv2.waitKey(1)
         cache["result"] = compute(mode, lvl, zoom, state["x"], state["y"])
         cache["settings"] = settings
@@ -112,39 +134,80 @@ cv2.createTrackbar("Level", WIN, 5, functions.MAX_LVL, lambda v: None)
 cv2.setTrackbarMin("Level", WIN, 1)
 cv2.createTrackbar("Zoom", WIN, 1, ZOOM_MAX, lambda v: None)
 cv2.setTrackbarMin("Zoom", WIN, 1)
+# Display-only sliders showing where the joystick has moved the zoom center
+cv2.createTrackbar("X", WIN, state["x"], cols - 1, lambda v: None)
+cv2.createTrackbar("Y", WIN, state["y"], rows - 1, lambda v: None)
 cv2.setMouseCallback(WIN, on_mouse)
 
 
-state["lvl"] = 5                      # current level, driven by serial
+state["lvl"] = 5                      # current level, driven by the pot
+state["joy"] = (JOY_CENTER, JOY_CENTER)
 ser = serial.Serial(PORT, BAUD, timeout=0)   # non-blocking reads
 ser.reset_input_buffer()              # drop any half-received junk
-rx_buf = b""
+rx_buf = bytearray()
+
+MODES = ["Blur", "Sharpen", "Interpolate"]
 
 
-def read_serial_level():
-    """Reads all bytes waiting on the port and returns the newest level, or None."""
+def read_packets():
+    """Reads all waiting bytes and returns every complete, valid packet as
+    (zoom, mode, pot, x, y). Resyncs on the 0xAA55 word if the stream gets out of step."""
     global rx_buf
     rx_buf += ser.read(ser.in_waiting or 1)
-    *lines, rx_buf = rx_buf.split(b"\n")       # keep any incomplete line for next time
-    for line in reversed(lines):
-        try:
-            val = int(line.decode("ascii", errors="ignore").strip())
-        except ValueError:
-            continue                           # skip malformed lines
-        lvl = (val * functions.MAX_LVL + 2048) // 4096   # 12-bit ADC -> 0..MAX_LVL
-        return min(max(lvl, 1), functions.MAX_LVL)        # trackbar min is 1
-    return None
+    packets = []
+    while len(rx_buf) >= PKT_LEN:
+        if rx_buf[:2] != SYNC_BYTES:
+            del rx_buf[0]                      # not the start of a packet, skip a byte
+            continue
+        _, zoom, mode, pot, x, y = struct.unpack_from(PKT_FMT, rx_buf)
+        # Buttons are only ever 0/1 and readings are 12-bit, so anything else means misaligned
+        if zoom > 1 or mode > 1 or max(pot, x, y) > ADC_MAX:
+            del rx_buf[0]
+            continue
+        packets.append((zoom, mode, pot, x, y))
+        del rx_buf[:PKT_LEN]
+    return packets
+
+
+def apply_packets(packets):
+    """Updates the state from new packets: buttons from every packet, analog from the newest."""
+    for zoom_pressed, mode_pressed, _, _, _ in packets:
+        if zoom_pressed:
+            zoom = cv2.getTrackbarPos("Zoom", WIN)
+            cv2.setTrackbarPos("Zoom", WIN, zoom + 1 if zoom < ZOOM_MAX else 1)
+        if mode_pressed:
+            state["mode"] = MODES[(MODES.index(state["mode"]) + 1) % len(MODES)]
+
+    _, _, pot, x, y = packets[-1]
+    lvl = (pot * functions.MAX_LVL + 2048) // 4096        # 12-bit ADC -> 0..MAX_LVL
+    state["lvl"] = min(max(lvl, 1), functions.MAX_LVL)    # trackbar min is 1
+    state["joy"] = (x, y)
+
+
+def joy_step(raw, size):
+    """Turns one joystick axis reading into how many pixels to move this frame."""
+    off = raw - JOY_CENTER
+    if abs(off) < JOY_DEADZONE:
+        return 0
+    return int(off / (ADC_MAX - JOY_CENTER) * JOY_SPEED * size)
 
 
 keys = {ord("b"): "Blur", ord("s"): "Sharpen", ord("i"): "Interpolate"}
 try:
     while True:
-        new_lvl = read_serial_level()
-        if new_lvl is not None:
-            state["lvl"] = new_lvl
-        # Trackbar is display-only: always snap it to the serial level
-        if cv2.getTrackbarPos("Level", WIN) != state["lvl"]:
-            cv2.setTrackbarPos("Level", WIN, state["lvl"])
+        packets = read_packets()
+        if packets:
+            apply_packets(packets)
+
+        # Joystick moves the center a bit every frame while it's held off-center
+        jx, jy = state["joy"]
+        state["x"] = min(max(state["x"] + joy_step(jx, cols), 0), cols - 1)
+        state["y"] = min(max(state["y"] + joy_step(jy, rows), 0), rows - 1)
+
+        # Sliders are display-only: always snap them to the hardware state
+        for name, val in (("Level", state["lvl"]), ("X", state["x"]), ("Y", state["y"])):
+            if cv2.getTrackbarPos(name, WIN) != val:
+                cv2.setTrackbarPos(name, WIN, val)
 
         draw()
         #NOTE, this is the code that gets the keys
