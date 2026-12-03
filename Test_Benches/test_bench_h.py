@@ -12,6 +12,10 @@ import struct
 from pathlib import Path
 import cv2
 import numpy as np
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]   # project folder, one level above Test_Benches
+sys.path.insert(0, str(ROOT))                # lets Python find the Functions folder
 from Functions import functions
 import serial
 
@@ -32,7 +36,7 @@ JOY_DEADZONE = 300     # ignore small wobble around the center
 JOY_SPEED = 0.02       # fraction of the image the center moves per frame at full tilt
 
 
-IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
+IMAGE_PATH = str(ROOT / "Test_Media" / "test_picture2.jpg")
 INTENSITY_MAX = functions.MAX_LVL   # top of the Intensity range
 ZOOM_MAX = functions.MAX_LVL        # top of the Zoom range (1 = no zoom)
 # Display sizes, changeable ny user

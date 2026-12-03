@@ -6,9 +6,13 @@
 from pathlib import Path
 import cv2
 import numpy as np
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]   # project folder, one level above Test_Benches
+sys.path.insert(0, str(ROOT))                # lets Python find the Functions folder
 from Functions import functions
 
-IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
+IMAGE_PATH = str(ROOT / "Test_Media" / "test_picture2.jpg")
 ZOOM_MAX = functions.MAX_LVL
 # Display sizes, changeable ny user
 MAX_DISPLAY_W = 1920    

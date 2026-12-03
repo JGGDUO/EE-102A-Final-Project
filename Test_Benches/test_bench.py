@@ -3,9 +3,13 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Slider, RadioButtons
 from matplotlib.patches import Rectangle
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]   # project folder, one level above Test_Benches
+sys.path.insert(0, str(ROOT))                # lets Python find the Functions folder
 from Functions import functions
 
-IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
+IMAGE_PATH = str(ROOT / "Test_Media" / "test_picture2.jpg")
 TEST_DOWNSAMPLE = 1   # Shrinks the test image so interpolation fits in memory; 1 = full size
 ZOOM_MAX = 10
 
