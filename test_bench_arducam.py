@@ -40,8 +40,23 @@ MAX_DISPLAY_W = 1280
 MAX_DISPLAY_H = 720
 WIN = "Test Bench"
 
+# PiCamera Setup
+from picamera2 import Picamera2, Preview
+import time
+
+picam2 = Picamera2()
+
+config = picam2.create_video_configuration(
+    main={"size": (640, 480), "format": "RGB888"},
+    controls={"FrameRate": 24},  # Lock hardware capture to 24 Hz
+)
+picam2.configure(config)
+
+picam2.start()
+time.sleep(1)  # Wait for the camera to warm up
+
 # Image Set Up
-img_arr = cv2.imread(IMAGE_PATH)
+img_arr = picam2.capture_array("main")
 if img_arr is None:
     raise FileNotFoundError(IMAGE_PATH)
 img_arr = img_arr.astype(np.float32) / 255.0
@@ -200,6 +215,19 @@ def joy_step(raw, size):
         return 0
     return int(off / (ADC_MAX - JOY_CENTER) * JOY_SPEED * size)
 
+def update_frame():
+    """Capture new live image from the camera"""
+    global img_arr, f_img, disp_im
+    img_arr = picam2.capture_array("main")
+    img_arr = img_arr.astype(np.float32) / 255.0
+    img_arr = functions.downsample(img_arr)
+    img_arr = np.clip(img_arr, 0, 1).astype(np.float32)
+    f_img = functions.image_spectrum(img_arr)
+    disp = functions.downsample(
+        img_arr, Mode="Display", Dimension=(MAX_DISPLAY_W, MAX_DISPLAY_H)
+    )
+    disp_im = (np.clip(disp, 0, 1) * 255).astype(np.uint8)
+    cache["settings"] = None
 
 try:
     while True:
@@ -218,11 +246,15 @@ try:
             if cv2.getTrackbarPos(name, WIN) != val:
                 cv2.setTrackbarPos(name, WIN, val)
 
+         # Capture new live Ima
+        update_frame();
+
         draw()
         # Keyboard is only used to quit; all controls come from the hardware
-        key = cv2.waitKey(30) & 0xFF
+        key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), 27) or cv2.getWindowProperty(WIN, cv2.WND_PROP_VISIBLE) < 1:
             break
 finally:
     ser_in.close()
+    picam2.stop()
     cv2.destroyAllWindows()
