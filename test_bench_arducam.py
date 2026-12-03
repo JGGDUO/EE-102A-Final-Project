@@ -15,7 +15,7 @@ import numpy as np
 from Functions import functions
 import serial
 
-PORT = "COM4"      # change to your port
+PORT = "/dev/ttyACM0"      # change to your port
 BAUD = 115200      # must match the STM32 setting
 
 # Packet from the STM32: five 16-bit words, low byte first (10 bytes)
