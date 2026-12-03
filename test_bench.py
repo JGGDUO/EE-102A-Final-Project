@@ -1,10 +1,11 @@
+from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Slider, RadioButtons
 from matplotlib.patches import Rectangle
 from Functions import functions
 
-IMAGE_PATH = r"C:\Stanford Files\EE-102A-Final-Project\Test_Media\test_picture2.jpg"
+IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
 TEST_DOWNSAMPLE = 1   # Shrinks the test image so interpolation fits in memory; 1 = full size
 ZOOM_MAX = 10
 

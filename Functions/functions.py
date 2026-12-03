@@ -13,6 +13,8 @@ SHARP_SIGMA_FRAC = 0.002  # Sharpen detail scale, as a fraction of image size
 SHARP_GAIN_MAX = 2.0      # Max sharpen amount at level 20
 # Downsampling
 TARGET_PIXELS = 1_000_000  # Larger images are downsampled to about this many pixels for live feed
+# Edge detection
+EDGE_SIGMA_FRAC = 0.004   # Extra sigma for the high-pass filter, as a fraction of image size
 
 
 # ============================================================
@@ -43,6 +45,35 @@ def sharpness_kernel(sigma, intensity):
     kernel = -amount * kernel
     kernel[side // 2, side // 2] += 1 + amount
     return kernel
+
+
+# ============================================================
+# Edge Detection
+# ============================================================
+def highpass_kernel(sigma):
+    """Removes low frequencies and keeps edges."""
+    kernel = -gaussian_kernel(sigma)
+    side = kernel.shape[0]
+    kernel[side // 2, side // 2] += 1
+    return kernel
+
+
+def edge_detect(i_arr, level, f_img_arr=None):
+    """Returns a 3-channel grayscale edge map with values from 0 to 1."""
+    rows, cols, _ = i_arr.shape
+    sigma = 0.5 + EDGE_SIGMA_FRAC * np.sqrt(rows * cols) * (level / MAX_LVL)
+    kernel = highpass_kernel(sigma)
+    high = transformed_image(kernel, i_arr, f_img_arr)
+    # The output is signed: take the magnitude, then combine the color channels
+    edges = np.abs(high).mean(axis=2)
+    m = kernel.shape[0] // 2
+    edges[:m] = 0
+    edges[-m:] = 0
+    edges[:, :m] = 0
+    edges[:, -m:] = 0
+    # Stretch high pass values to be visible
+    edges /= max(np.percentile(edges, 99), 0.02)
+    return np.repeat(np.clip(edges, 0, 1)[:, :, None], 3, axis=2)
 
 
 # ============================================================
@@ -171,4 +202,3 @@ def zoom_i(i_arr, x_cord, y_cord, scalar):
     """Returns a window of i_arr centered at (x_cord, y_cord), 1/scalar of its size per axis."""
     top, left, win_rows, win_cols = window_bounds(*i_arr.shape[:2], x_cord, y_cord, scalar)
     return i_arr[top:top + win_rows, left:left + win_cols]
-

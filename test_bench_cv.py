@@ -3,11 +3,12 @@
     Left-click  on the left image sets the zoom center
     *These will be repalced by hardware
 """
+from pathlib import Path
 import cv2
 import numpy as np
 from Functions import functions
 
-IMAGE_PATH = r"C:\Stanford Files\EE-102A-Final-Project\Test_Media\test_picture2.jpg"
+IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
 ZOOM_MAX = functions.MAX_LVL
 # Display sizes, changeable ny user
 MAX_DISPLAY_W = 1920    
@@ -50,10 +51,13 @@ def compute(mode, lvl, zoom, cx, cy):
         sigma = max(1.0, functions.SHARP_SIGMA_FRAC * side)
         res = functions.transformed_image(functions.sharpness_kernel(sigma, lvl), img_arr, f_img)
         title = f"Sharp (level {lvl})"
+    elif mode == "Edges":
+        res = functions.edge_detect(img_arr, lvl, f_img)
+        title = f"Edges (level {lvl})"
     else:
         res = functions.interpolation(img_arr, cx, cy, zoom)
         title = f"Interpolated {zoom}x"
-        
+
     res = np.pad(res, ((0, rows - res.shape[0]), (0, cols - res.shape[1]), (0, 0)))
     # Sets up a version of the image appropiate to the display constraints set by user
     res = functions.downsample(res, Mode="Display", Dimension=(MAX_DISPLAY_W, MAX_DISPLAY_H))
@@ -86,7 +90,7 @@ def draw():
     label(left, "Original (click to set zoom center)")
     label(right, title)
     cv2.imshow(WIN, np.hstack([left, right]))
-    cv2.setWindowTitle(WIN, f"{WIN} - [b]lur [s]harpen [i]nterpolate [q]uit")
+    cv2.setWindowTitle(WIN, f"{WIN} - [b]lur [s]harpen [i]nterpolate [q]uit [e]dges")
 
 
 def label(img, text):
@@ -109,7 +113,7 @@ cv2.createTrackbar("Zoom", WIN, 1, ZOOM_MAX, lambda v: None)
 cv2.setTrackbarMin("Zoom", WIN, 1)
 cv2.setMouseCallback(WIN, on_mouse)
 
-keys = {ord("b"): "Blur", ord("s"): "Sharpen", ord("i"): "Interpolate"}
+keys = {ord("b"): "Blur", ord("s"): "Sharpen", ord("i"): "Interpolate", ord("e"): "Edges"}
 while True:
     draw()
     #NOTE, this is the code that gets the keys
