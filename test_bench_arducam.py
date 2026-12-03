@@ -1,12 +1,12 @@
-""" Hardware Controls (8-byte packets from the STM32):
-    Pot          sets the Level slider
-    Zoom button  steps the Zoom slider up by 1 (wraps back to 1)
-    Mode button  cycles Blur -> Sharpen -> Interpolate
-    Joystick     moves the zoom center (shown on the X / Y sliders)
+""" Hardware Controls (10-byte packets from the STM32):
+    Intensity button  steps up by 1 (wraps back to 1). What it changes depends on the mode:
+                        Interpolate          -> Zoom factor
+                        Blur / Sharpen / Edges -> Intensity of that filter
+    Mode button       cycles Blur -> Sharpen -> Interpolate -> Edges
+    Joystick          moves the zoom center (shown on the X / Y sliders)
 
-    Keyboard / mouse still work as a fallback:
-    b / s / i   switch mode: Blur, Sharpen, Interpolate
-    Left-click  on the left image sets the zoom center
+    Zoom is kept when the mode changes, so Blur / Sharpen / Edges run on the zoomed-in image.
+    q / Esc quits.
 """
 import struct
 from pathlib import Path
@@ -18,12 +18,12 @@ import serial
 PORT = "COM4"      # change to your port
 BAUD = 115200      # must match the STM32 setting
 
-# Packet from the STM32: six 16-bit words, low byte first (12 bytes)
-#   [sync 0xAA55][zoom][mode][pot][x][y]
+# Packet from the STM32: five 16-bit words, low byte first (10 bytes)
+#   [sync 0xAA55][intensity button][mode button][x][y]
 SYNC = 0xAA55
 SYNC_BYTES = SYNC.to_bytes(2, "little")   # b"\x55\xAA", the order it arrives in
-PKT_FMT = "<6H"
-PKT_LEN = 12
+PKT_FMT = "<5H"                           # <: low byte first, 5H: five unsigned 16-bit values
+PKT_LEN = struct.calcsize(PKT_FMT)        # = 10 bytes, always matches PKT_FMT
 ADC_MAX = 4095
 
 # Joystick tuning
@@ -33,7 +33,8 @@ JOY_SPEED = 0.02       # fraction of the image the center moves per frame at ful
 
 
 IMAGE_PATH = str(Path(__file__).resolve().parent / "Test_Media" / "test_picture2.jpg")
-ZOOM_MAX = functions.MAX_LVL
+INTENSITY_MAX = functions.MAX_LVL   # top of the Intensity range
+ZOOM_MAX = functions.MAX_LVL        # top of the Zoom range (1 = no zoom)
 # Display sizes, changeable ny user
 MAX_DISPLAY_W = 1280    
 MAX_DISPLAY_H = 720
@@ -51,6 +52,7 @@ img_arr = np.clip(img_arr, 0, 1).astype(np.float32)
 rows, cols, _ = img_arr.shape
 side = np.sqrt(rows * cols)
 
+''' This is fine for static pictures not for arducam'''
 # The image never changes, so its spectrum is computed once and reused by every blur/sharpen
 f_img = functions.image_spectrum(img_arr)
 
@@ -61,26 +63,39 @@ disp_im = functions.downsample(img_arr, Mode="Display", Dimension=(MAX_DISPLAY_W
 disp_im = (np.clip(disp_im, 0, 1) * 255).astype(np.uint8)
 
 # Keeps track of the mode and the cols
-state = {"mode": "Blur", "x": cols // 2, "y": rows // 2}
-cache = {"settings": None, "result": None} 
+state = {"mode": "Blur", "x": cols // 2, "y": rows // 2, "intensity": 1, "zoom": 1,
+         "joy": (JOY_CENTER, JOY_CENTER)}
+cache: dict = {"settings": None, "result": None}
 
 
-def compute(mode, lvl, zoom, cx, cy):
-    # Runs the selected function at the original resolution
+def compute(mode, intensity, zoom, cx, cy):
+    """Zooms into (cx, cy) first, then runs the current filter on the zoomed image.
+    Interpolate mode shows the zoom alone; the other modes filter on top of it."""
+    # ---- Step 1: zoom (skipped at 1x) ----
+    if zoom > 1:
+        base = functions.interpolation(img_arr, cx, cy, zoom)
+        base = np.pad(base, ((0, rows - base.shape[0]), (0, cols - base.shape[1]), (0, 0)))
+        f_base = None      # new image, so its spectrum has to be recomputed
+        title = f"Zoom {zoom}x"
+    else:
+        base = img_arr
+        f_base = f_img     # unzoomed: reuse the spectrum computed at startup
+        title = "No zoom"
+
+    # ---- Step 2: filter the (possibly zoomed) image ----
     if mode == "Blur":
-        sigma = max(0.5, functions.BLUR_MAX_FRAC * (lvl / functions.MAX_LVL) * side)
-        res = functions.transformed_image(functions.gaussian_kernel(sigma), img_arr, f_img)
-        title = f"Blurry (level {lvl})"
+        sigma = max(0.5, functions.BLUR_MAX_FRAC * (intensity / functions.MAX_LVL) * side)
+        res = functions.transformed_image(functions.gaussian_kernel(sigma), base, f_base)
+        title += f", Blur {intensity}"
     elif mode == "Sharpen":
         sigma = max(1.0, functions.SHARP_SIGMA_FRAC * side)
-        res = functions.transformed_image(functions.sharpness_kernel(sigma, lvl), img_arr, f_img)
-        title = f"Sharp (level {lvl})"
+        res = functions.transformed_image(functions.sharpness_kernel(sigma, intensity), base, f_base)
+        title += f", Sharpen {intensity}"
     elif mode == "Edges":
-        res = functions.edge_detect(img_arr, lvl, f_img)
-        title = f"Edges (level {lvl})"
-    else:
-        res = functions.interpolation(img_arr, cx, cy, zoom)
-        title = f"Interpolated {zoom}x"
+        res = functions.edge_detect(base, intensity, f_base)
+        title += f", Edges {intensity}"
+    else:  # Interpolate: zoom only
+        res = base
 
     res = np.pad(res, ((0, rows - res.shape[0]), (0, cols - res.shape[1]), (0, 0)))
     # Sets up a version of the image appropiate to the display constraints set by user
@@ -90,23 +105,23 @@ def compute(mode, lvl, zoom, cx, cy):
 
 def draw():
     """Builds the side-by-side view, recomputing the filter only if a setting changed."""
-    lvl = state["lvl"]
-    zoom = cv2.getTrackbarPos("Zoom", WIN)
+    intensity = state["intensity"]
+    zoom = state["zoom"]
     mode = state["mode"]
-    # The zoom center only matters for Interpolate, so clicking doesn't re-blur
-    if mode != "Interpolate" :
-        settings = (mode, lvl)
+    # The zoom center only matters when zoomed in, so moving the joystick at 1x doesn't recompute
+    if zoom > 1:
+        settings = (mode, intensity, zoom, state["x"], state["y"])
     else:
-        settings = (mode, zoom, state["x"], state["y"])
+        settings = (mode, intensity, zoom)
 
     if cache["settings"] != settings:
         cv2.waitKey(1)
-        cache["result"] = compute(mode, lvl, zoom, state["x"], state["y"])
+        cache["result"] = compute(mode, intensity, zoom, state["x"], state["y"])
         cache["settings"] = settings
     res_disp, title = cache["result"]
 
     left = disp_im.copy()
-    if mode == "Interpolate":
+    if zoom > 1:
         # Outlines the zoomed region on the original image (same bounds as functions.interpolation)
         top, lft, win_r, win_c = functions.window_bounds(rows, cols, state["x"], state["y"], zoom)
         p1 = (int(lft * scale), int(top * scale))
@@ -114,10 +129,10 @@ def draw():
         cv2.rectangle(left, p1, p2, (0, 0, 255), 2)
 
     right = res_disp.copy()
-    label(left, "Original (click to set zoom center)")
+    label(left, "Original Image")
     label(right, title)
     cv2.imshow(WIN, np.hstack([left, right]))
-    cv2.setWindowTitle(WIN, f"{WIN} - [b]lur [s]harpen [i]nterpolate [q]uit [e]dges")
+    cv2.setWindowTitle(WIN, f"{WIN} - {mode} - [q]uit")
 
 
 def label(img, text):
@@ -126,28 +141,17 @@ def label(img, text):
     cv2.putText(img, text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
 
 
-def on_mouse(event, x, y, flags, param):
-    """Sets the zoom center (in full-resolution pixels) when the left image is clicked."""
-    if event == cv2.EVENT_LBUTTONDOWN and x < disp_w:
-        state["x"] = min(int(x / scale), cols - 1)
-        state["y"] = min(int(y / scale), rows - 1)
-
-
 cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
-cv2.createTrackbar("Level", WIN, 5, functions.MAX_LVL, lambda v: None)
-cv2.setTrackbarMin("Level", WIN, 1)
-cv2.createTrackbar("Zoom", WIN, 1, ZOOM_MAX, lambda v: None)
+# Display-only sliders: they show the hardware state and snap back if dragged
+cv2.createTrackbar("Intensity", WIN, state["intensity"], INTENSITY_MAX, lambda v: None)
+cv2.setTrackbarMin("Intensity", WIN, 1)
+cv2.createTrackbar("Zoom", WIN, state["zoom"], ZOOM_MAX, lambda v: None)
 cv2.setTrackbarMin("Zoom", WIN, 1)
-# Display-only sliders showing where the joystick has moved the zoom center
 cv2.createTrackbar("X", WIN, state["x"], cols - 1, lambda v: None)
 cv2.createTrackbar("Y", WIN, state["y"], rows - 1, lambda v: None)
-cv2.setMouseCallback(WIN, on_mouse)
 
-
-state["lvl"] = 5                      # current level, driven by the pot
-state["joy"] = (JOY_CENTER, JOY_CENTER)
-ser = serial.Serial(PORT, BAUD, timeout=0)   # non-blocking reads
-ser.reset_input_buffer()              # drop any half-received junk
+ser_in = serial.Serial(PORT, BAUD, timeout=0)   # non-blocking reads
+ser_in.reset_input_buffer()              # drop any half-received junk
 rx_buf = bytearray()
 
 MODES = ["Blur", "Sharpen", "Interpolate", "Edges"]
@@ -155,36 +159,37 @@ MODES = ["Blur", "Sharpen", "Interpolate", "Edges"]
 
 def read_packets():
     """Reads all waiting bytes and returns every complete, valid packet as
-    (zoom, mode, pot, x, y). Resyncs on the 0xAA55 word if the stream gets out of step."""
+    (intensity, mode, x, y). Resyncs on the 0xAA55 word if the stream gets out of step."""
     global rx_buf
-    rx_buf += ser.read(ser.in_waiting or 1)
+    rx_buf += ser_in.read(ser_in.in_waiting or 1)
     packets = []
     while len(rx_buf) >= PKT_LEN:
         if rx_buf[:2] != SYNC_BYTES:
             del rx_buf[0]                      # not the start of a packet, skip a byte
             continue
-        _, zoom, mode, pot, x, y = struct.unpack_from(PKT_FMT, rx_buf)
+        _, intensity, mode, x, y = struct.unpack_from(PKT_FMT, rx_buf)
         # Buttons are only ever 0/1 and readings are 12-bit, so anything else means misaligned
-        if zoom > 1 or mode > 1 or max(pot, x, y) > ADC_MAX:
+        if intensity > 1 or mode > 1 or max(x, y) > ADC_MAX:
             del rx_buf[0]
             continue
-        packets.append((zoom, mode, pot, x, y))
+        packets.append((intensity, mode, x, y))
         del rx_buf[:PKT_LEN]
     return packets
 
 
 def apply_packets(packets):
-    """Updates the state from new packets: buttons from every packet, analog from the newest."""
-    for zoom_pressed, mode_pressed, _, _, _ in packets:
-        if zoom_pressed:
-            zoom = cv2.getTrackbarPos("Zoom", WIN)
-            cv2.setTrackbarPos("Zoom", WIN, zoom + 1 if zoom < ZOOM_MAX else 1)
+    """Updates the state from new packets: buttons from every packet, joystick from the newest."""
+    for intensity_pressed, mode_pressed, _, _ in packets:
+        if intensity_pressed:
+            # Same button: sets the zoom in Interpolate mode, the filter strength otherwise
+            if state["mode"] == "Interpolate":
+                state["zoom"] = state["zoom"] + 1 if state["zoom"] < ZOOM_MAX else 1
+            else:
+                state["intensity"] = state["intensity"] + 1 if state["intensity"] < INTENSITY_MAX else 1
         if mode_pressed:
             state["mode"] = MODES[(MODES.index(state["mode"]) + 1) % len(MODES)]
 
-    _, _, pot, x, y = packets[-1]
-    lvl = (pot * functions.MAX_LVL + 2048) // 4096        # 12-bit ADC -> 0..MAX_LVL
-    state["lvl"] = min(max(lvl, 1), functions.MAX_LVL)    # trackbar min is 1
+    _, _, x, y = packets[-1]
     state["joy"] = (x, y)
 
 
@@ -196,7 +201,6 @@ def joy_step(raw, size):
     return int(off / (ADC_MAX - JOY_CENTER) * JOY_SPEED * size)
 
 
-keys = {ord("b"): "Blur", ord("s"): "Sharpen", ord("i"): "Interpolate", ord("e"): "Edges"}
 try:
     while True:
         packets = read_packets()
@@ -209,17 +213,16 @@ try:
         state["y"] = min(max(state["y"] + joy_step(jy, rows), 0), rows - 1)
 
         # Sliders are display-only: always snap them to the hardware state
-        for name, val in (("Level", state["lvl"]), ("X", state["x"]), ("Y", state["y"])):
+        for name, val in (("Intensity", state["intensity"]), ("Zoom", state["zoom"]),
+                          ("X", state["x"]), ("Y", state["y"])):
             if cv2.getTrackbarPos(name, WIN) != val:
                 cv2.setTrackbarPos(name, WIN, val)
 
         draw()
-        #NOTE, this is the code that gets the keys
+        # Keyboard is only used to quit; all controls come from the hardware
         key = cv2.waitKey(30) & 0xFF
         if key in (ord("q"), 27) or cv2.getWindowProperty(WIN, cv2.WND_PROP_VISIBLE) < 1:
             break
-        if key in keys:
-            state["mode"] = keys[key]
 finally:
-    ser.close()
+    ser_in.close()
     cv2.destroyAllWindows()

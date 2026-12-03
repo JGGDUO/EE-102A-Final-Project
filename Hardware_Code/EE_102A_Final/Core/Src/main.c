@@ -18,7 +18,6 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "stm32l4xx_hal.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -50,7 +49,10 @@ SMBUS_HandleTypeDef hsmbus2;
 UART_HandleTypeDef hlpuart1;
 
 /* USER CODE BEGIN PV */
-volatile uint16_t ADC_buf[3];   // IN1: pot, IN2: joystick X, IN3: joystick Y (filled by DMA)
+// Filled by DMA in rank order: [0] = Rank 1 (joystick X), [1] = Rank 2 (joystick Y).
+// ADC_CONVERSIONS must equal hadc1.Init.NbrOfConversion, or the readings land in the wrong slots
+#define ADC_CONVERSIONS 2
+volatile uint16_t ADC_buf[ADC_CONVERSIONS];
 volatile uint8_t zoom_button = 0;
 volatile uint8_t mode_button = 0;
 
@@ -106,26 +108,28 @@ int main(void)
   MX_LPUART1_UART_Init();
   MX_I2C2_SMBUS_Init();
   /* USER CODE BEGIN 2 */
-  /* Packet layout: 6 x 16-bit words = 12 bytes, each sent low byte first
+  /* Packet layout: 5 x 16-bit words = 10 bytes, each sent low byte first
       [0] 0xAA55 sync word (ADC values never exceed 0x0FFF, so this can't be mistaken for data)
       [1] Zoom  (1 = pressed since last packet, else 0)
       [2] Mode  (1 = pressed since last packet, else 0)
-      [3] pot   (0-4095)
-      [4] X     (0-4095)
-      [5] Y     (0-4095)
+      [3] X     (0-4095)
+      [4] Y     (0-4095)
   */
-  uint16_t UART_buf[6];
+  uint16_t UART_buf[5];
 
-  /* Channels:
-      IN1 (PC0): Potentiometer
-      IN2 (PC1): X-Axis Joystick
-      IN3 (PC2): Y-Axis Joystick
+  /* ADC scan order (set in CubeMX -> ADC1 -> Rank settings):
+      Rank 1: X-Axis Joystick -> ADC_buf[0]
+      Rank 2: Y-Axis Joystick -> ADC_buf[1]
   */
+  if (hadc1.Init.NbrOfConversion != ADC_CONVERSIONS)
+  {
+    Error_Handler();   // CubeMX conversion count changed: update ADC_CONVERSIONS to match
+  }
   if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK)
   {
     Error_Handler();
   }
-  if (HAL_ADC_Start_DMA(&hadc1, (uint32_t*)ADC_buf, 3) != HAL_OK)
+  if (HAL_ADC_Start_DMA(&hadc1, (uint32_t*)ADC_buf, ADC_CONVERSIONS) != HAL_OK)
   {
     Error_Handler();
   }
@@ -150,11 +154,10 @@ int main(void)
     __enable_irq();
 
     // Snapshot the DMA buffer so the packet uses stable values
-    UART_buf[3] = ADC_buf[0];   // pot
-    UART_buf[4] = ADC_buf[1];   // X
-    UART_buf[5] = ADC_buf[2];   // Y
+    UART_buf[3] = ADC_buf[0];   // X (Rank 1)
+    UART_buf[4] = ADC_buf[1];   // Y (Rank 2)
 
-    // Send all 12 bytes in one transmit, then reset the buffer
+    // Send all 10 bytes in one transmit, then reset the buffer
     HAL_UART_Transmit(&hlpuart1, (uint8_t*)UART_buf, sizeof(UART_buf), 100);
     memset(UART_buf, 0, sizeof(UART_buf));
     HAL_Delay(50);
@@ -234,7 +237,7 @@ static void MX_ADC1_Init(void)
   hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
   hadc1.Init.LowPowerAutoWait = DISABLE;
   hadc1.Init.ContinuousConvMode = ENABLE;
-  hadc1.Init.NbrOfConversion = 3;
+  hadc1.Init.NbrOfConversion = 2;
   hadc1.Init.DiscontinuousConvMode = DISABLE;
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
@@ -263,15 +266,6 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_2;
   sConfig.Rank = ADC_REGULAR_RANK_2;
-  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
-
-  /** Configure Regular Channel
-  */
-  sConfig.Channel = ADC_CHANNEL_3;
-  sConfig.Rank = ADC_REGULAR_RANK_3;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -618,12 +612,21 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+#define DEBOUNCE_MS 200   // edges within this long after an accepted press are treated as bounce
+
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  if (GPIO_Pin == Zoom_Pin) {
+  // Time of the last accepted press for each button (static: kept between calls)
+  static uint32_t last_zoom = 0;
+  static uint32_t last_mode = 0;
+  uint32_t now = HAL_GetTick();
+
+  if (GPIO_Pin == Zoom_Pin && now - last_zoom > DEBOUNCE_MS) {
+    last_zoom = now;
     zoom_button = 1;
   }
-  if (GPIO_Pin == Mode_Pin) {
+  if (GPIO_Pin == Mode_Pin && now - last_mode > DEBOUNCE_MS) {
+    last_mode = now;
     mode_button = 1;
   }
 }
