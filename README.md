@@ -19,8 +19,3 @@ Together with the 3-channel ADC input, this covers all required controls.
 | PC0 | Joystick X-axis       | ADC         |
 | PC1 | Joystick Y-axis       | ADC         |
 ### Use the 3.3V to power the peripherals
-
-## Documentation
-[Design notes (Google Doc)](https://docs.google.com/document/d/1_8HKitDf5WwtrLdQgE7cQMOT8tZZBE0NqPn9FXld3jM/edit?tab=t.0)
-
-## Open Issues
